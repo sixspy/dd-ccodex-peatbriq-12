@@ -88,6 +88,7 @@ def machine_registry() -> list[dict]:
 def traceability_chain() -> list[str]:
     return [
         "湿基采掘塘号",
+        "样袋挂塘号",
         "晾晒架次号",
         "压砖机次号",
         "热值证号",

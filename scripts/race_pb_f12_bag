@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 工单脚本名 race_pb_f12_bag 的无扩展名入口；实际逻辑在 race_pb_f12_bag.py。
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="$SCRIPT_DIR/../.venv/bin/python"
+if [ ! -x "$PY" ]; then
+  PY="$(command -v python3)"
+fi
+exec "$PY" "$SCRIPT_DIR/race_pb_f12_bag.py" "$@"

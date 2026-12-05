@@ -37,17 +37,41 @@
     return h;
   }
 
+  // peatbriq-12：同源状态只渲染服务端核验真值。
+  // match=true 才允许绿；false/0 一律红「跨塘错挂」；null/undefined 为未绑袋中性灰。
+  function sourceBadge(match) {
+    if (match === true || match === 1) {
+      return "<span class='badge ok'>同源一致</span>";
+    }
+    if (match === false || match === 0) {
+      return "<span class='badge bad'>跨塘错挂</span>";
+    }
+    return "<span class='badge gray'>未绑袋</span>";
+  }
+
+  function verdictHtml(check) {
+    if (!check) return "<div class='verdict muted'>选择样袋与机次后核验同源；跨塘将禁止检定取样。</div>";
+    if (check.match) {
+      return `<div class="verdict ok">✅ ${check.message || "同源一致，允许检定取样"}</div>`;
+    }
+    return `<div class="verdict bad">⛔ ${check.message || "跨塘错挂，禁止检定"}</div>`;
+  }
+
   async function renderHome() {
     const [dash, meta] = await Promise.all([API.get("/api/dashboard"), API.get("/api/meta")]);
     const chain = (meta.trace_chain || [])
       .map((s) => `<span>${s}</span>`)
       .join("");
+    const bags = dash.bags || { bag_total: 0, hung_total: 0, cross_rejected: 0, recent_checks: [] };
     main.innerHTML = `
       <div class="card"><h2>主链路追溯</h2><div class="chain">${chain}</div>
       <p class="muted">${meta.blurb || ""}</p></div>
       <div class="grid">
         <div class="card"><h2>湿基采掘</h2><div class="stat">${dash.cut.wet_tons_total}</div>
           <span class="muted">累计湿吨 · 已清塘 ${dash.cut.cleared_count}/${dash.cut.pit_count}</span></div>
+        <div class="card"><h2>样袋挂塘（peatbriq-12）</h2><div class="stat">${bags.bag_total}</div>
+          <span class="muted">在册样袋 · 在挂 ${bags.hung_total} · 跨塘拦截 ${bags.cross_rejected}</span>
+          <p style="margin-top:.5rem"><a href="/bag.html">前往样袋绑塘 →</a></p></div>
         <div class="card"><h2>晾晒架次</h2><div class="stat">${dash.dry.open_racks}</div>
           <span class="muted">进行中 / 共 ${dash.dry.rack_total} 架</span></div>
         <div class="card"><h2>压砖机次</h2><div class="stat">${dash.press.batched_count}</div>
@@ -61,15 +85,33 @@
           <p>含水仪：<span class="badge ${dash.moisture_meter.linked ? "ok" : "warn"}">${dash.moisture_meter.linked ? "已联" : "空桩"}</span></p>
         </div>
       </div>
+      <div class="card"><h2>样袋同源核验痕迹</h2>
+        ${tableFrom(bags.recent_checks || [], [
+          { key: "bag_code", label: "样袋号" },
+          { key: "shift_code", label: "机次" },
+          { key: "bag_pit_code", label: "袋绑塘" },
+          {
+            key: "match_ok",
+            label: "同源判定",
+            fmt: (r) => sourceBadge(r.match_ok),
+          },
+          { key: "outcome", label: "处置" },
+          { key: "actor", label: "工号" },
+        ])}
+        <p class="muted">跨塘错挂在检定取样同事务被拒，检定主行不增；页面红/绿均取自服务端核验。</p>
+      </div>
       <div class="card handbook"><h2>作业手册</h2><ul>
         ${(meta.handbook || []).map((b) => `<li><strong>${b.title}</strong> — ${b.body}</li>`).join("")}
       </ul></div>`;
   }
 
   async function renderCut() {
-    const pits = await API.get("/api/pits");
-    const ledgers = await API.get("/api/ledgers");
-    const zones = await API.get("/api/ref/zones");
+    const [pits, ledgers, zones, bags] = await Promise.all([
+      API.get("/api/pits"),
+      API.get("/api/ledgers"),
+      API.get("/api/ref/zones"),
+      API.get("/api/bags"),
+    ]);
     const zoneOpts = zones.map((z) => `<option value="${z.zone}">${z.zone}</option>`).join("");
     main.innerHTML = `
       <div class="grid">
@@ -121,6 +163,23 @@
           { key: "wet_tons", label: "湿吨" },
           { key: "fibre_grade", label: "纤维品级" },
           { key: "status", label: "状态" },
+        ])}
+      </div>
+      <div class="card">
+        <h2>塘口样袋挂塘台账 <span class="badge ok">peatbriq-12</span></h2>
+        <div class="guard-note">袋号与塘别强绑；跨塘错挂的样袋在热值检定取样同事务被拒，检定主行不增。
+          <a href="/bag.html">前往绑袋页办理挂塘 / 纠挂 →</a></div>
+        ${tableFrom(bags, [
+          { key: "bag_code", label: "样袋号" },
+          { key: "pit_code", label: "绑定塘别" },
+          { key: "pit_zone", label: "采区" },
+          {
+            key: "pit_cleared",
+            label: "塘核清",
+            fmt: (r) => (r.pit_cleared ? "<span class='badge ok'>已清</span>" : "<span class='badge warn'>未清</span>"),
+          },
+          { key: "status", label: "袋状态" },
+          { key: "bound_by", label: "绑定工号" },
         ])}
       </div>`;
     const act = document.getElementById("pit-actions");
@@ -342,29 +401,67 @@
   }
 
   async function renderCalorific() {
-    const shifts = await API.get("/api/shifts");
-    const certs = await API.get("/api/certs");
+    const [shifts, certs, bags, bagSamples] = await Promise.all([
+      API.get("/api/shifts"),
+      API.get("/api/certs"),
+      API.get("/api/bags"),
+      API.get("/api/cal-samples"),
+    ]);
     const open = shifts.filter((s) => s.batched || true);
+    const bagOpts = bags
+      .map((b) => `<option value="${b.bag_code}">${b.bag_code} ｜ ${b.pit_code}</option>`)
+      .join("");
+    const shiftOpts = shifts.map((s) => `<option value="${s.id}">${s.shift_code}</option>`).join("");
     main.innerHTML = `
       <div class="card">
-        <h2>热值采样</h2>
+        <h2>热值采样（样袋跨塘同事务校验）</h2>
         <form class="inline" id="form-sample">
           <label>机次<select name="shift_id">${open.map((s) => `<option value="${s.id}">${s.shift_code}</option>`).join("")}</select></label>
+          <label>样袋号<select name="bag_code">
+            <option value="">不绑袋（旧口径手工样）</option>
+            ${bagOpts}
+          </select></label>
           <label>绑水%<input name="moisture_pct" type="number" step="0.1" value="22" required /></label>
           <label>手工 MJ/kg<input name="mj_per_kg" type="number" step="0.01" /></label>
           <label><input name="use_stub" type="checkbox" checked /> 热量计空桩</label>
           <button type="submit">记样</button>
         </form>
+        <p class="muted">选择样袋后，服务端按「袋绑塘 ↔ 机次源塘」同事务核验；跨塘整笔拒绝且检定主行不增。</p>
+      </div>
+      <div class="card">
+        <h2>样袋同源核验（页面红绿只认服务端）</h2>
+        <form class="inline" id="form-verify-bag">
+          <label>样袋<select name="bag_code">${bagOpts || "<option value=''>暂无样袋</option>"}</select></label>
+          <label>机次<select name="shift_id">${shiftOpts}</select></label>
+          <button type="submit">核验同源</button>
+        </form>
+        <div id="verify-result">${verdictHtml(null)}</div>
       </div>
       <div class="card">
         <h2>出热值证</h2>
         <form class="inline" id="form-cert">
           <label>证号<input name="cert_code" required /></label>
-          <label>机次<select name="shift_id">${shifts.map((s) => `<option value="${s.id}">${s.shift_code}</option>`).join("")}</select></label>
+          <label>机次<select name="shift_id">${shiftOpts}</select></label>
           <label><input name="as_shadow" type="checkbox" /> 影子证</label>
           <button type="submit">出证</button>
         </form>
-        <p class="muted">正式证须机次已结批。影子证不能垛入库或发运。</p>
+        <p class="muted">正式证须机次已结批。影子证不能垛入库或发运；跨塘错源样袋禁止落正式结论。</p>
+      </div>
+      <div class="card">
+        <h2>检定样袋溯源（服务端核验真值）</h2>
+        ${tableFrom(bagSamples, [
+          { key: "id", label: "样行" },
+          { key: "shift_code", label: "机次" },
+          { key: "bag_code", label: "样袋号" },
+          { key: "source_pit_code", label: "取样源塘" },
+          { key: "mj_per_kg", label: "MJ/kg" },
+          {
+            key: "source_match",
+            label: "同源",
+            fmt: (r) => sourceBadge(r.source_match),
+          },
+          { key: "source", label: "录入来源" },
+        ])}
       </div>
       <div class="card">
         <h2>热值证列表</h2>
@@ -376,6 +473,25 @@
           { key: "status", label: "状态" },
         ])}
       </div>`;
+    const verifyBox = document.getElementById("verify-result");
+    document.getElementById("form-verify-bag").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const code = fd.get("bag_code");
+      const sid = fd.get("shift_id");
+      if (!code) {
+        verifyBox.innerHTML = verdictHtml({ match: false, message: "请先选择已登记样袋" });
+        return;
+      }
+      try {
+        const check = await API.get(
+          `/api/bags/verify?bag_code=${encodeURIComponent(code)}&shift_id=${encodeURIComponent(sid)}`
+        );
+        verifyBox.innerHTML = verdictHtml(check);
+      } catch (e) {
+        verifyBox.innerHTML = verdictHtml({ match: false, message: e.message });
+      }
+    };
     document.getElementById("form-sample").onsubmit = async (ev) => {
       ev.preventDefault();
       const fd = new FormData(ev.target);
@@ -385,11 +501,26 @@
           moisture_pct: parseFloat(fd.get("moisture_pct")),
           mj_per_kg: fd.get("mj_per_kg") ? parseFloat(fd.get("mj_per_kg")) : null,
           use_stub: fd.get("use_stub") === "on",
+          bag_code: fd.get("bag_code") || null,
         });
-        flash("热值样已记", "ok");
+        flash("热值样已记（同源校验通过）", "ok");
         renderCalorific();
       } catch (e) {
         flash(e.message, "err");
+        // 跨塘被拒后整页刷新，再把新核验面板刷成服务端判定的红色真值；
+        // 绝不在前端把错挂乐观渲染成同源绿。
+        await renderCalorific();
+        try {
+          const code = fd.get("bag_code");
+          const sid = fd.get("shift_id");
+          if (code) {
+            const check = await API.get(
+              `/api/bags/verify?bag_code=${encodeURIComponent(code)}&shift_id=${encodeURIComponent(sid)}`
+            );
+            const box = document.getElementById("verify-result");
+            if (box) box.innerHTML = verdictHtml(check);
+          }
+        } catch (_) { /* 核验回读失败时保留顶部错误 flash */ }
       }
     };
     document.getElementById("form-cert").onsubmit = async (ev) => {
@@ -568,6 +699,172 @@
     };
   }
 
+  async function renderBag() {
+    const [pits, bags, hangs, shifts, mutexState] = await Promise.all([
+      API.get("/api/pits"),
+      API.get("/api/bags"),
+      API.get("/api/bag-hangs?limit=60"),
+      API.get("/api/shifts"),
+      API.get("/api/mutex"),
+    ]);
+    const pitOpts = pits
+      .map((p) => `<option value="${p.id}">${p.pit_code}｜${p.zone_name}${p.cleared ? "｜已清" : "｜未清"}</option>`)
+      .join("");
+    const bagOpts = bags.map((b) => `<option value="${b.bag_code}">${b.bag_code} ｜ ${b.pit_code}</option>`).join("");
+    const shiftOpts = shifts.map((s) => `<option value="${s.id}">${s.shift_code}</option>`).join("");
+    const bagLockHolders = (mutexState.holders || []).filter((h) => (h.lock_name || "").startsWith("样袋挂塘锁"));
+    const bagLockTraces = (mutexState.traces || [])
+      .filter((t) => (t.lock_name || "").startsWith("样袋挂塘锁"))
+      .slice(0, 20);
+
+    main.innerHTML = `
+      <div class="card">
+        <h2>样袋挂塘绑定（甲路径 · 袋号↔塘别强绑）</h2>
+        <div class="guard-note">挂塘写口持「样袋挂塘锁」；同一袋号跨塘重复挂直接冲突失败，争用双挂只许一成。
+          跨塘错挂的样袋在检定取样时同事务被拒，检定主行不增。</div>
+        <form class="inline" id="form-bag-bind">
+          <label>样袋号<input name="bag_code" required placeholder="YB-F12-01" /></label>
+          <label>挂塘塘别<select name="pit_id">${pitOpts}</select></label>
+          <label>备注<input name="note" placeholder="塘口挂袋说明" /></label>
+          <button type="submit">绑定挂塘</button>
+        </form>
+      </div>
+      <div class="grid">
+        <div class="card">
+          <h2>纠挂改源（错挂纠错出口）</h2>
+          <form class="inline" id="form-bag-rebind">
+            <label>样袋<select name="bag_id">${bags.map((b) => `<option value="${b.id}">${b.bag_code}（现绑 ${b.pit_code}）</option>`).join("")}</select></label>
+            <label>正确塘别<select name="pit_id">${pitOpts}</select></label>
+            <label>纠挂原因<input name="reason" placeholder="如：塘口换班错挂，核清实物源塘" /></label>
+            <button type="submit" class="secondary">确认纠挂改源</button>
+          </form>
+          <p class="muted">纠挂在锁内原子改绑并留痕；确认后同源核验通过方可检定写入。</p>
+        </div>
+        <div class="card">
+          <h2>取样前同源核验</h2>
+          <form class="inline" id="form-bag-verify">
+            <label>样袋<select name="bag_code">${bagOpts || "<option value=''>暂无样袋</option>"}</select></label>
+            <label>机次<select name="shift_id">${shiftOpts}</select></label>
+            <button type="submit">核验</button>
+          </form>
+          <div id="bag-verify-result">${verdictHtml(null)}</div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>样袋绑定台账</h2>
+        ${tableFrom(bags, [
+          { key: "bag_code", label: "样袋号" },
+          { key: "pit_code", label: "绑定塘别" },
+          { key: "pit_zone", label: "采区" },
+          {
+            key: "pit_cleared",
+            label: "塘核清",
+            fmt: (r) => (r.pit_cleared ? "<span class='badge ok'>已清</span>" : "<span class='badge warn'>未清</span>"),
+          },
+          { key: "status", label: "状态" },
+          { key: "bound_by", label: "绑定工号" },
+          { key: "bound_at", label: "绑定时间" },
+          { key: "note", label: "备注" },
+        ])}
+      </div>
+      <div class="card">
+        <h2>挂塘 / 纠挂流水（塘别台账）</h2>
+        ${tableFrom(hangs, [
+          { key: "created_at", label: "时间" },
+          { key: "bag_code", label: "样袋号" },
+          { key: "action", label: "动作" },
+          { key: "pit_code", label: "塘别" },
+          { key: "actor", label: "工号" },
+          {
+            key: "outcome",
+            label: "结果",
+            fmt: (r) =>
+              r.outcome === "won"
+                ? "<span class='badge ok'>成</span>"
+                : r.outcome === "lost"
+                  ? "<span class='badge bad'>拒</span>"
+                  : "<span class='badge gray'>幂等</span>",
+          },
+          { key: "reason", label: "说明" },
+        ])}
+      </div>
+      <div class="card">
+        <h2>「样袋挂塘锁」争用状态</h2>
+        ${
+          bagLockHolders.length
+            ? tableFrom(bagLockHolders, [
+                { key: "lock_name", label: "锁名" },
+                { key: "holder", label: "持锁人" },
+                { key: "generation", label: "代次" },
+                { key: "expires_at", label: "到期" },
+              ])
+            : "<p class='muted'>当前无持锁（临界区结束即释放）。</p>"
+        }
+        <h2 style="margin-top:1rem">锁痕迹</h2>
+        ${tableFrom(bagLockTraces, [
+          { key: "lock_name", label: "锁" },
+          { key: "actor", label: "工号" },
+          {
+            key: "outcome",
+            label: "结果",
+            fmt: (r) => (r.outcome === "won" ? "<span class='badge ok'>won</span>" : "<span class='badge bad'>lost</span>"),
+          },
+          { key: "created_at", label: "时间" },
+        ])}
+      </div>`;
+
+  const verifyBox = document.getElementById("bag-verify-result");
+  document.getElementById("form-bag-verify").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    const code = fd.get("bag_code");
+    const sid = fd.get("shift_id");
+    if (!code) {
+      verifyBox.innerHTML = verdictHtml({ match: false, message: "请先绑定样袋" });
+      return;
+    }
+    try {
+      const check = await API.get(
+        `/api/bags/verify?bag_code=${encodeURIComponent(code)}&shift_id=${encodeURIComponent(sid)}`
+      );
+      verifyBox.innerHTML = verdictHtml(check);
+    } catch (e) {
+      verifyBox.innerHTML = verdictHtml({ match: false, message: e.message });
+    }
+  };
+
+  document.getElementById("form-bag-bind").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    try {
+      await API.post("/api/bags", {
+        bag_code: fd.get("bag_code"),
+        pit_id: parseInt(fd.get("pit_id"), 10),
+        note: fd.get("note") || "",
+      });
+      flash("样袋已绑定挂塘", "ok");
+      renderBag();
+    } catch (e) {
+      flash(e.message, "err");
+    }
+  };
+
+  document.getElementById("form-bag-rebind").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target);
+    try {
+      await API.post(`/api/bags/${fd.get("bag_id")}/rebind`, {
+        pit_id: parseInt(fd.get("pit_id"), 10),
+        reason: fd.get("reason") || "",
+      });
+      flash("纠挂改源已原子完成，可重新核验检定", "ok");
+      renderBag();
+    } catch (e) {
+      flash(e.message, "err");
+    }
+  };
+}
+
   function bindNav() {
     /* 顶栏由 vue-shell.js 托管 */
   }
@@ -575,6 +872,7 @@
   const routes = {
     home: renderHome,
     cut: renderCut,
+    bag: renderBag,
     dry: renderDry,
     press: renderPress,
     calorific: renderCalorific,

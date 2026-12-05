@@ -193,6 +193,55 @@ button:disabled {
   color: var(--ok);
 }
 
+.badge.bad {
+  background: #f6d9d2;
+  color: #8c2f1d;
+  border: 1px solid #e0a493;
+}
+
+.badge.gray {
+  background: #ece6dc;
+  color: #6a5c52;
+}
+
+.verdict {
+  margin-top: 0.75rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 8px;
+  font-size: 0.92rem;
+  border: 1px solid transparent;
+  white-space: pre-wrap;
+}
+
+.verdict.ok {
+  background: #dceee2;
+  border-color: #9cc7ac;
+  color: #27503a;
+}
+
+.verdict.bad {
+  background: #f6d9d2;
+  border-color: #e0a493;
+  color: #8c2f1d;
+  font-weight: 600;
+}
+
+.verdict.muted {
+  background: #f1ece2;
+  border-color: #d8cbb8;
+  color: #6a5c52;
+}
+
+.guard-note {
+  border-left: 4px solid var(--warn);
+  background: #fdf1ea;
+  padding: 0.55rem 0.8rem;
+  border-radius: 0 8px 8px 0;
+  font-size: 0.86rem;
+  color: #7a3a26;
+  margin: 0.6rem 0;
+}
+
 .login-wrap {
   max-width: 380px;
   margin: 4rem auto;

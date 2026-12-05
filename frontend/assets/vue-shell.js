@@ -32,6 +32,7 @@ createApp({
         <a v-for="item in [
           {h:'/index.html', t:'总览'},
           {h:'/cut.html', t:'湿基采掘'},
+          {h:'/bag.html', t:'样袋挂塘'},
           {h:'/dry.html', t:'晾晒含水'},
           {h:'/press.html', t:'机次结批'},
           {h:'/calorific.html', t:'热值检定'},

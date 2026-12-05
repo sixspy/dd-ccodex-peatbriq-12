@@ -23,6 +23,7 @@ def open_db(path: Path | None = None) -> sqlite3.Connection:
     c = sqlite3.connect(str(p), check_same_thread=False)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys = ON")
+    c.execute("PRAGMA busy_timeout = 5000")
     return c
 
 
@@ -128,8 +129,62 @@ CREATE TABLE IF NOT EXISTS calorific_samples (
   moisture_pct REAL NOT NULL,
   source TEXT NOT NULL DEFAULT '手工',
   captured_at TEXT NOT NULL,
+  bag_id INTEGER,
+  bag_code TEXT DEFAULT '',
+  source_pit_id INTEGER,
+  source_match INTEGER,
   UNIQUE(shift_id, seq)
 );
+
+-- peatbriq-12：样袋号与塘别强绑定（样袋挂塘）。一个袋号当前只允许一条在挂绑定。
+CREATE TABLE IF NOT EXISTS sample_bags (
+  id INTEGER PRIMARY KEY,
+  bag_code TEXT NOT NULL UNIQUE,
+  bag_name TEXT NOT NULL DEFAULT '',
+  pit_id INTEGER NOT NULL REFERENCES cut_pits(id),
+  zone_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '在挂',
+  bound_by TEXT NOT NULL DEFAULT '',
+  bound_at TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- 样袋挂塘/纠挂流水：首挂、同塘核验、跨塘纠挂改源全部留痕。
+CREATE TABLE IF NOT EXISTS bag_hang_records (
+  id INTEGER PRIMARY KEY,
+  bag_id INTEGER NOT NULL REFERENCES sample_bags(id),
+  bag_code TEXT NOT NULL,
+  pit_id INTEGER NOT NULL REFERENCES cut_pits(id),
+  pit_code TEXT NOT NULL DEFAULT '',
+  zone_name TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  lock_name TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL DEFAULT 'won',
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- 检定取样前的样袋↔机次源塘同源核验痕迹（假同源不得在此表写成 match_ok=1）。
+CREATE TABLE IF NOT EXISTS bag_source_checks (
+  id INTEGER PRIMARY KEY,
+  bag_id INTEGER,
+  bag_code TEXT NOT NULL,
+  shift_id INTEGER NOT NULL,
+  shift_code TEXT NOT NULL DEFAULT '',
+  bag_pit_id INTEGER,
+  bag_pit_code TEXT NOT NULL DEFAULT '',
+  shift_pit_codes TEXT NOT NULL DEFAULT '[]',
+  match_ok INTEGER NOT NULL DEFAULT 0,
+  outcome TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bag_hang_bag ON bag_hang_records(bag_code, id DESC);
+CREATE INDEX IF NOT EXISTS idx_bag_check_shift ON bag_source_checks(shift_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_sample_bag ON calorific_samples(bag_code);
 
 CREATE TABLE IF NOT EXISTS calorific_certs (
   id INTEGER PRIMARY KEY,
@@ -252,7 +307,21 @@ def write_journal(
 
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(DDL)
+    migrate_schema(conn)
     conn.commit()
+
+
+def migrate_schema(conn: sqlite3.Connection) -> None:
+    """旧库增量列迁移（CREATE TABLE IF NOT EXISTS 不会改已存在的表）。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(calorific_samples)").fetchall()}
+    for name, decl in (
+        ("bag_id", "INTEGER"),
+        ("bag_code", "TEXT DEFAULT ''"),
+        ("source_pit_id", "INTEGER"),
+        ("source_match", "INTEGER"),
+    ):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE calorific_samples ADD COLUMN {name} {decl}")
 
 
 def load_seed(conn: sqlite3.Connection) -> None:

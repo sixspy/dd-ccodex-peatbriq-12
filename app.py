@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend import (
+    bag_flow,
     calorific_flow,
     calorimeter_stub,
     cut_flow,
@@ -28,7 +29,7 @@ from backend import domain_ref
 ROOT = Path(__file__).resolve().parent
 FRONTEND = ROOT / "frontend"
 
-app = FastAPI(title="peatbriq", version="1.0.0")
+app = FastAPI(title="peatbriq", version="1.1.0-f12")
 _CONN = None
 
 
@@ -39,6 +40,7 @@ def db():
         identity.ensure_demo_staff(_CONN)
         calorimeter_stub.ensure(_CONN)
         moisture_stub.ensure(_CONN)
+        bag_flow.ensure_demo_bags(_CONN)
         _CONN.commit()
     return _CONN
 
@@ -124,6 +126,7 @@ def api_dashboard(authorization: str | None = Header(default=None)):
         "calorific": calorific_flow.calorific_board(conn),
         "stack": stack_flow.stack_board(conn),
         "ship": ship_flow.ship_board(conn),
+        "bags": bag_flow.bag_board(conn),
         "calorimeter": calorimeter_stub.get_state(conn),
         "moisture_meter": moisture_stub.get_state(conn),
     }
@@ -393,6 +396,7 @@ class SampleBody(BaseModel):
     mj_per_kg: float | None = None
     moisture_pct: float
     use_stub: bool = False
+    bag_code: str | None = None
 
 
 class CertBody(BaseModel):
@@ -407,6 +411,15 @@ def api_certs(authorization: str | None = Header(default=None)):
     return calorific_flow.list_certs(db())
 
 
+@app.get("/api/cal-samples")
+def api_list_cal_samples(
+    authorization: str | None = Header(default=None),
+    shift_id: int | None = None,
+):
+    actor_from(authorization)
+    return calorific_flow.list_recent_bag_samples(db(), shift_id=shift_id)
+
+
 @app.post("/api/cal-samples")
 def api_cal_sample(body: SampleBody, authorization: str | None = Header(default=None)):
     user = actor_from(authorization, write=True)
@@ -418,6 +431,7 @@ def api_cal_sample(body: SampleBody, authorization: str | None = Header(default=
             moisture_pct=body.moisture_pct,
             use_stub=body.use_stub,
             actor=user["login_name"],
+            bag_code=body.bag_code,
         )
     except Exception as e:
         raise map_err(e) from e
@@ -436,6 +450,86 @@ def api_cert(body: CertBody, authorization: str | None = Header(default=None)):
         )
     except Exception as e:
         raise map_err(e) from e
+
+
+# ---------- peatbriq-12 · 样袋挂塘绑定与同源核验 ----------
+class BagBindBody(BaseModel):
+    bag_code: str
+    pit_id: int
+    note: str = ""
+
+
+class BagRebindBody(BaseModel):
+    pit_id: int
+    reason: str = ""
+
+
+@app.get("/api/bags")
+def api_list_bags(
+    authorization: str | None = Header(default=None),
+    pit_id: int | None = None,
+):
+    actor_from(authorization)
+    return bag_flow.list_bags(db(), pit_id=pit_id)
+
+
+@app.post("/api/bags")
+def api_bind_bag(body: BagBindBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return bag_flow.bind_bag(
+            db(),
+            bag_code=body.bag_code,
+            pit_id=body.pit_id,
+            note=body.note,
+            actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.post("/api/bags/{bag_id}/rebind")
+def api_rebind_bag(bag_id: int, body: BagRebindBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return bag_flow.rebind_bag(
+            db(),
+            bag_id=bag_id,
+            pit_id=body.pit_id,
+            reason=body.reason,
+            actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.get("/api/bags/verify")
+def api_verify_bag(
+    bag_code: str,
+    shift_id: int,
+    authorization: str | None = Header(default=None),
+):
+    user = actor_from(authorization)
+    conn = db()
+    check = bag_flow.verify_source(conn, bag_code=bag_code, shift_id=shift_id)
+    bag_flow.record_check(conn, check, user["login_name"])
+    conn.commit()
+    return check
+
+
+@app.get("/api/bag-hangs")
+def api_bag_hangs(
+    authorization: str | None = Header(default=None),
+    bag_code: str | None = None,
+):
+    actor_from(authorization)
+    return bag_flow.list_hang_records(db(), bag_code=bag_code)
+
+
+@app.get("/api/bag-checks")
+def api_bag_checks(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    return bag_flow.list_checks(db())
 
 
 # ---------- stack ----------
